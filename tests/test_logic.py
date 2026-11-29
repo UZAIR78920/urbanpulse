@@ -152,9 +152,11 @@ class WorkflowTests(unittest.TestCase):
         self.ravi = Browser("worker@urbanpulse.gov", "Worker@123")       # Electrician, Indiranagar
         self.manoj = Browser("roadcrew@urbanpulse.gov", "Worker@123")    # Road repair, BTM
 
-    def report(self, category="Streetlight", photo=None, who=None):
+    def report(self, category="Streetlight", photo=None, who=None, concerned_politician_id=None):
         data = {"title": "Test issue", "description": "something broke", "category": category,
                 "lat": "12.9698", "lng": "77.5910", "address": "Park Road"}
+        if concerned_politician_id is not None:
+            data["concerned_politician_id"] = str(concerned_politician_id)
         if photo is not None:
             data["photo"] = (photo, "p.png")
         code, issue = (who or self.citizen).call("POST", "/api/issues", data=data)
@@ -169,19 +171,19 @@ class WorkflowTests(unittest.TestCase):
         b.call("POST", "/api/worker/location", json={"lat": 12.9784, "lng": 77.6408, "radius_km": 10})
         return b
 
-    def new_politician(self):
+    def new_politician(self, name="Test Politician", email="politician@test.gov"):
         conn = database.get_db()
         cur = conn.execute(
             """INSERT INTO users (name,email,password_hash,role,portal_role,politician_status,
                                   created_at)
                VALUES (?,?,?,'citizen','politician','approved',?)""",
-            ("Test Politician", "politician@test.gov", generate_password_hash("password1"), database.now_iso()),
+            (name, email, generate_password_hash("password1"), database.now_iso()),
         )
         conn.commit()
         conn.close()
         browser = Browser()
         browser.c.post("/auth/login", data={
-            "email": "politician@test.gov", "password": "password1", "csrf_token": browser.token,
+            "email": email, "password": "password1", "csrf_token": browser.token,
         })
         browser.token = browser._fetch_token("/dashboard")
         return browser, cur.lastrowid
@@ -297,8 +299,42 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.citizen.call("POST", url, json={"status": "Verified"})[0], 200)
         profile = politician.call("GET", f"/api/profiles/{politician_id}")[1]
         self.assertEqual((profile["assigned"], profile["resolved"], profile["verified"]), (1, 1, 1))
-        self.assertGreaterEqual(profile["civic_xp"], 40)
+        self.assertEqual(profile["civic_xp"], 0)
+        reviews = self.admin.call("GET", "/api/politician-xp-reviews")[1]
+        self.assertEqual(
+            {(row["event_type"], row["points"]) for row in reviews},
+            {("politician_acknowledged", 5), ("politician_resolved", 10), ("issue_verified", 25)},
+        )
+        self.assertEqual(db_one(
+            "SELECT civic_xp FROM users WHERE id=?", politician_id
+        ), 0)
+        for review in reviews:
+            self.assertEqual(self.citizen.call(
+                "POST", f"/api/politician-xp-reviews/{review['id']}", json={"decision": "approve"}
+            )[0], 403)
+            self.assertEqual(self.admin.call(
+                "POST", f"/api/politician-xp-reviews/{review['id']}", json={"decision": "approve"}
+            )[0], 200)
+            self.assertEqual(self.admin.call(
+                "POST", f"/api/politician-xp-reviews/{review['id']}", json={"decision": "approve"}
+            )[0], 404)
+        self.assertEqual(db_one("SELECT civic_xp FROM users WHERE id=?", politician_id), 40)
+        self.assertEqual(db_one("SELECT wallet_balance FROM users WHERE id=?", politician_id), 0)
         self.assertTrue(self.citizen.call("GET", f"/api/profiles/{politician_id}")[1]["followed_by_me"])
+
+    def test_rejected_politician_xp_submission_is_not_awarded(self):
+        politician, politician_id = self.new_politician()
+        issue = self.report("Streetlight", concerned_politician_id=politician_id)
+        url = f"/api/issues/{issue['id']}/lifecycle"
+        self.assertEqual(politician.call("POST", url, json={"status": "Under Review"})[0], 200)
+        self.assertEqual(politician.call("POST", url, json={"status": "Acknowledged"})[0], 200)
+        review = self.admin.call("GET", "/api/politician-xp-reviews")[1][0]
+        code, result = self.admin.call(
+            "POST", f"/api/politician-xp-reviews/{review['id']}", json={"decision": "reject"}
+        )
+        self.assertEqual((code, result["status"], result["points_awarded"]), (200, "rejected", 0))
+        self.assertEqual(db_one("SELECT civic_xp FROM users WHERE id=?", politician_id), 0)
+        self.assertEqual(db_one("SELECT COUNT(*) FROM xp_events WHERE user_id=?", politician_id), 0)
 
     def test_admin_must_choose_approved_politician_at_assignment_stage(self):
         _politician, politician_id = self.new_politician()
@@ -312,6 +348,39 @@ class WorkflowTests(unittest.TestCase):
         )
         self.assertEqual(code, 200)
         self.assertEqual(result["concerned_politician_id"], politician_id)
+
+    def test_issue_assignment_is_exclusive_between_politician_and_worker(self):
+        politician, politician_id = self.new_politician()
+        issue = self.report("Streetlight", concerned_politician_id=politician_id)
+        self.assertEqual(
+            self.ravi.call("POST", f"/api/issues/{issue['id']}/claim")[0],
+            409,
+        )
+        available = self.ravi.call("GET", "/api/worker/jobs")[1]["jobs"]
+        self.assertNotIn(issue["id"], [job["id"] for job in available])
+
+        other_politician, _other_id = self.new_politician("Other Politician", "other-politician@test.gov")
+        lifecycle = f"/api/issues/{issue['id']}/lifecycle"
+        self.assertEqual(politician.call("POST", lifecycle, json={"status": "Under Review"})[0], 200)
+        self.assertEqual(other_politician.call(
+            "POST", lifecycle, json={"status": "Acknowledged"}
+        )[0], 403)
+
+    def test_admin_cannot_assign_politician_to_worker_held_issue(self):
+        politician, politician_id = self.new_politician()
+        issue = self.report("Streetlight")
+        self.assertEqual(self.ravi.call("POST", f"/api/issues/{issue['id']}/claim")[0], 200)
+        code, _ = self.admin.call(
+            "POST", f"/api/issues/{issue['id']}/lifecycle",
+            json={"status": "In Progress", "concerned_politician_id": politician_id},
+        )
+        self.assertEqual(code, 409)
+        self.assertEqual(db_one(
+            "SELECT concerned_politician_id FROM issues WHERE id=?", issue["id"]
+        ), None)
+        self.assertEqual(db_one(
+            "SELECT claimed_by FROM issues WHERE id=?", issue["id"]
+        ), db_one("SELECT id FROM users WHERE email='worker@urbanpulse.gov'"))
 
     def test_classification_api_returns_duplicate_candidates(self):
         self.report("Drainage/Sewage")

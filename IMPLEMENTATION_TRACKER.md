@@ -1,7 +1,7 @@
 # CivicConnect Implementation Tracker
 
 **Project status:** CivicConnect implementation complete; real-data ML transfer baseline integrated  
-**Last reviewed:** 2026-11-28  
+**Last reviewed:** 2026-11-29  
 **Application code changes:** Implemented for confirmed scope; local production ML validation remains pending
 
 This tracker records the baseline UrbanPulse behavior, requested CivicConnect
@@ -38,21 +38,21 @@ civic reports, skilled-worker jobs, and sponsor-funded rewards.
   image validation/re-encoding, payout controls, and CSV formula neutralization.
 - **Baseline tests:** 22 existing unit/workflow tests passed before implementation.
 
-## Requested features and current gaps
+## Requested features and delivery status
 
 | Requested capability | Current state |
 |---|---|
-| Citizen and politician accounts | Citizen exists; politician role/profile/authorization does not. Current worker/admin roles also exist. |
-| Text, images, and videos on posts | Text and optional image exist; videos and multiple attachments do not. |
-| Upvote, downvote, and comments | Upvote exists; downvote and comments do not. |
-| Popular posts at the top | Issues are impact-ranked; a social/popularity feed is not present. |
-| Follow politicians and civic issues | Not present. |
-| Complaint lifecycle and resolution tracking | Timeline exists, but statuses are `Reported`, `Claimed`, `In Progress`, and `Resolved`; the requested seven-stage lifecycle is not implemented. |
-| Civic XP and contribution statistics | Not present. Worker reward earnings are monetary, not Civic XP. |
-| Profile graphs and politician accountability | Admin charts exist; citizen/politician profiles and their contribution/performance graphs do not. |
-| Issue category, description, media, location, politician, severity, report date | Category, description, location, optional image, priority, and automatic report timestamp exist. Politician assignment and explicit user-verifiable severity do not. |
-| TF-IDF + SVM classification | Not present. Current priority is deterministic keyword/category rules. No labeled ML training corpus is present. |
-| Duplicate complaint detection | Not present. Hotspot clustering groups nearby reports but does not decide whether reports are duplicates. |
+| Citizen and politician accounts | Implemented; politician accounts require administrator approval to sign in, without email verification. |
+| Text, images, and videos on posts | Implemented, including multiple validated attachments. |
+| Upvote, downvote, and comments | Implemented; open issues support vote switching/removal, including the reporter's own reports. |
+| Popular posts at the top | Implemented with issue impact ranking. |
+| Follow politicians and civic issues | Implemented. |
+| Complaint lifecycle and resolution tracking | Implemented with `Reported → Under Review → Acknowledged → Assigned → In Progress → Resolved → Verified` and status history. |
+| Civic XP and contribution statistics | Implemented for citizen contributions and politician work; politician work XP requires administrator approval before award. Worker rewards remain monetary. |
+| Profile graphs and politician accountability | Implemented with contribution summaries and monthly/category performance views. |
+| Issue category, description, media, location, politician, severity, report date | Implemented; category/severity suggestions remain editable, and issues can be assigned to a politician. |
+| TF-IDF + SVM classification | Implemented using a real NYC 311 data snapshot; severity remains rule-based because the source has no severity labels. |
+| Duplicate complaint detection | Implemented as text-and-location candidate suggestions; reports are not auto-merged. |
 
 ## Proposed plan of action
 
@@ -103,6 +103,10 @@ civic reports, skilled-worker jobs, and sponsor-funded rewards.
 ### Phase 5 — Profiles, XP, and accountability
 - [x] Define transparent XP rules for verified citizen contributions and
   politician issue handling/resolution.
+- [x] Require admin review before politician work XP is awarded; keep worker
+  compensation in the sponsor-funded cash reward workflow.
+- [x] Enforce exclusive issue ownership between a single politician and a
+  single worker, including worker-board filtering and atomic claim checks.
 - [x] Add profile contribution summaries and monthly/category graphs.
 - [x] Add politician performance/accountability views based on auditable issue
   history, including resolution and verification outcomes.
@@ -111,7 +115,8 @@ civic reports, skilled-worker jobs, and sponsor-funded rewards.
 - [x] Add focused tests for role permissions, lifecycle transitions, media,
   voting/comments/follows, XP, classification, and duplicate candidates.
 - [x] Run the existing suite plus targeted checks; verify existing worker/admin
-  behavior where retained. Final suite: 32 tests pass; Python/JavaScript syntax
+  behavior where retained. Previous implementation baseline: 32 tests passed;
+  final suite after the XP approval and assignment changes: 36 tests pass; Python/JavaScript syntax
   checks pass.
 - [x] Update README feature descriptions, roles, setup, ML data/training steps,
   known limitations, and test instructions.
@@ -138,9 +143,13 @@ civic reports, skilled-worker jobs, and sponsor-funded rewards.
 - **Media:** Up to five attachments; videos are MP4/WebM and max 20 MB each;
   requests are capped at 25 MB.
 - **XP:** Citizen reports earn XP only after verification; one comment XP award
-  is available per user/issue. Politicians earn XP for acknowledgment,
-  resolution, and citizen verification. These rules are recorded in
-  `app.py`'s `award_xp` calls.
+  is available per user/issue. Politician acknowledgment, resolution, and
+  citizen-verification XP are held in a pending administrator review queue and
+  awarded only on approval; rejection does not award XP. Workers receive money,
+  not politician Civic XP, through sponsor escrow and payout.
+- **Exclusive assignment:** An issue can be assigned to one politician or
+  claimed by one worker, never both. Worker claims use a conditional SQL update
+  and politician-assigned issues are excluded from the worker board.
 
 ## Confirmed decisions
 
@@ -166,3 +175,4 @@ The initial scope decisions have been confirmed:
 | 2026-11-28 | Fixed vote totals so upvote/downvote switching and removal adjust the stored count instead of replacing legacy totals with rows from the new votes table. | Regression test covers preserving seeded upvotes through upvote, direction switch, and removal; browser check confirms counts update correctly. |
 | 2026-11-28 | Added an inline reason when vote controls are disabled. At that time, the default Citizen owned the demo-seeded reports and self-voting was blocked; resolved issues were also closed to voting. | Verified the default seed ownership and disabled-state logic; active controls worked for other users' unresolved reports. |
 | 2026-11-28 | Enabled upvotes and downvotes on a reporter's own open issues; only resolved/verified issues remain closed to voting. | Citizen API regression test verifies POST upvote, POST downvote switch, and POST vote removal. |
+| 2026-11-29 | Added admin-reviewed politician work XP: acknowledgment, resolution, and citizen-verification rewards remain pending until an administrator approves them; rejection awards nothing. Added exclusive worker/politician assignment guards and removed politician-assigned issues from worker claims/board. | All 36 tests pass; Python compilation and JavaScript syntax checks pass. |

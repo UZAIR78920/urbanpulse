@@ -136,6 +136,24 @@ CREATE TABLE IF NOT EXISTS xp_events (
     UNIQUE (user_id, issue_id, event_type)
 );
 
+CREATE TABLE IF NOT EXISTS politician_xp_reviews (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    issue_id        INTEGER NOT NULL REFERENCES issues(id),
+    politician_id   INTEGER NOT NULL REFERENCES users(id),
+    event_type      TEXT NOT NULL CHECK (event_type IN (
+                        'politician_acknowledged', 'politician_resolved', 'issue_verified'
+                    )),
+    points          INTEGER NOT NULL CHECK (points > 0),
+    submission_note TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending', 'approved', 'rejected')),
+    submitted_at    TEXT NOT NULL,
+    reviewed_by     INTEGER REFERENCES users(id),
+    reviewed_at     TEXT,
+    review_note     TEXT,
+    UNIQUE (issue_id, politician_id, event_type)
+);
+
 CREATE TABLE IF NOT EXISTS status_log (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     issue_id   INTEGER NOT NULL REFERENCES issues(id),
@@ -172,6 +190,8 @@ CREATE INDEX IF NOT EXISTS idx_ledger_worker   ON reward_ledger(worker_id);
 CREATE INDEX IF NOT EXISTS idx_comments_issue ON issue_comments(issue_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_media_issue ON issue_media(issue_id);
 CREATE INDEX IF NOT EXISTS idx_xp_user ON xp_events(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_politician_xp_reviews_status
+    ON politician_xp_reviews(status, submitted_at);
 """
 
 

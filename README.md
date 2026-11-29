@@ -10,7 +10,7 @@ sponsor-funded reward, and municipal admin workflows remain available.
 | **Citizen** | Report issues with text, images/video, category, severity, date and location; vote, comment, follow, verify resolution, earn Civic XP |
 | **Politician** | Register and await admin approval, follow assigned issues through the lifecycle, earn Civic XP |
 | **Worker** | See funded jobs matching their skill and service area; claim, repair, submit proof photo, and receive sponsor-funded rewards |
-| **Admin** | Review politician accounts, manage civic issue stages, view analytics/hotspots, manage sponsor budgets, review flagged payouts |
+| **Admin** | Approve politician accounts and work XP, manage civic issue stages, view analytics/hotspots, manage sponsor budgets, review flagged payouts |
 
 **Stack:** Flask + SQLite (no ORM) · Pillow · scikit-learn (TF-IDF + linear SVM) ·
 Server-Sent Events · Leaflet map · plain HTML/CSS/JS.
@@ -58,6 +58,7 @@ worker's wallet when the proof photo is verified, and refunded to the sponsor if
 * A worker only sees/claims categories matching their profession, within their own service radius.
 * "Illegal Construction" is an enforcement matter, so no worker profession can claim it.
 * A worker can hold at most 3 jobs — a claim is a public lock, and without a cap one person could lock the board.
+* Every issue is owned by at most one assignee: either a worker or a politician. Politician-assigned issues are hidden from the worker board and cannot be claimed; a worker-held issue cannot also be assigned to a politician.
 
 ### 3. Intelligence layer (`intelligence.py`)
 * **Priority** = the higher of (category default, danger keywords). Category matters: an "Electrical Hazard" is
@@ -109,9 +110,11 @@ Supply, Electricity, Sanitation, Public Safety, and Transportation, with
 subcategory choices such as potholes, drainage, streetlights, and traffic
 signals.
 
-Citizen XP is awarded for a verified report, and for contributing comments (once per issue per user). Politicians
-earn XP for acknowledging/resolving assigned work and when the reporting citizen verifies the issue. Profile charts
-and accountability counts are based on recorded reports and lifecycle events.
+Citizen XP is awarded for a verified report, and for contributing comments (once per issue per user). Politician
+work XP for acknowledgment, resolution, and citizen verification is submitted to an administrator for review;
+it is added to the politician's Civic XP only after approval. Rejected requests award no XP. Politicians receive
+Civic XP for this work, while workers receive sponsor-funded money through the existing escrow and payout flow.
+Profile charts and accountability counts are based on recorded reports and lifecycle events.
 
 ### 5. Admin powers are limited by the same rules
 An admin can't mark a worker-held job "Resolved" (that would skip the proof photo and the payout logic) — the only

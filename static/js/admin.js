@@ -128,6 +128,40 @@
       }));
   }
 
+  async function loadPoliticianXpReview() {
+    const rows = await fetchJSON('/api/politician-xp-reviews');
+    const panel = $('politician-xp-review-panel');
+    const list = $('politician-xp-review-list');
+    panel.style.display = rows.length ? 'block' : 'none';
+    const labels = {
+      politician_acknowledged: 'Acknowledged issue',
+      politician_resolved: 'Marked issue resolved',
+      issue_verified: 'Citizen verified the issue',
+    };
+    list.innerHTML = rows.map(review => `
+      <div class="hotspot-row">
+        <div>
+          <div class="cat">${escapeHTML(review.politician_name)} · ${escapeHTML(labels[review.event_type] || review.event_type)}</div>
+          <div class="coords">Issue #${review.issue_id}: ${escapeHTML(review.issue_title)} · ${escapeHTML(review.category)} ·
+            +${review.points} XP · ${timeAgo(review.submitted_at)}</div>
+          ${review.submission_note ? `<div class="coords">${escapeHTML(review.submission_note)}</div>` : ''}
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-ghost btn-sm" data-xp-review="${review.id}" data-decision="reject">Reject</button>
+          <button class="btn btn-primary btn-sm" data-xp-review="${review.id}" data-decision="approve"
+            data-points="${review.points}" data-politician="${escapeHTML(review.politician_name)}">Approve XP</button>
+        </div>
+      </div>`).join('');
+    list.querySelectorAll('[data-xp-review]').forEach(button => button.addEventListener('click', () => {
+      const approve = button.dataset.decision === 'approve';
+      const message = approve
+        ? `Approved ${button.dataset.points} Civic XP for ${button.dataset.politician}.`
+        : 'Politician XP request rejected.';
+      act(button, `/api/politician-xp-reviews/${button.dataset.xpReview}`,
+        { decision: button.dataset.decision }, message);
+    }));
+  }
+
   async function act(btn, url, body, okMessage) {
     btn.disabled = true;
     try {
@@ -310,7 +344,8 @@
   }
 
   const refreshAll = () => Promise.all([loadStats(), loadAnalytics(), loadHotspots(), loadReviewQueue(),
-                                        loadPoliticianReview(), loadRewards(), loadSponsors(), loadTable()]);
+                                        loadPoliticianReview(), loadPoliticianXpReview(),
+                                        loadRewards(), loadSponsors(), loadTable()]);
 
   document.addEventListener('DOMContentLoaded', () => {
     $('t-status').addEventListener('change', (e) => { filters.status = e.target.value; loadTable(); });

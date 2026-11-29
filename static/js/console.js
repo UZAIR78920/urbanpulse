@@ -450,10 +450,12 @@
     if (lifecycleButton) lifecycleButton.addEventListener('click', async () => {
       const target = lifecycleButton.id === 'btn-verify-issue' ? 'Verified' : nextLifecycle;
       try {
-        await fetchJSON(`/api/issues/${issueId}/lifecycle`, {
+        const result = await fetchJSON(`/api/issues/${issueId}/lifecycle`, {
           method: 'POST', body: JSON.stringify({ status: target }),
         });
-        showToast(`Issue moved to ${target}.`);
+        showToast(result.politician_xp_pending_approval
+          ? 'Update recorded. Its Civic XP reward is pending admin approval.'
+          : `Issue moved to ${target}.`);
         await openDetail(issueId);
         refreshAll();
       } catch (error) { showToast(error.message); }

@@ -220,6 +220,13 @@ def award_xp(db, user_id, issue_id, event_type, points):
         db.execute("UPDATE users SET civic_xp=civic_xp+? WHERE id=?", (points, user_id))
 
 
+def submit_politician_xp_for_review(db, politician_id, issue_id, event_type, points, note=""):
+    db.execute(
+        """INSERT INTO politician_xp_reviews
+           (politician_id,issue_id,event_type,points,submission_note,submitted_at)
+           VALUES (?,?,?,?,?,?)""",
+        (politician_id, issue_id, event_type, points, note, now_iso()),
+    )
 
 
 
@@ -960,6 +967,7 @@ def api_update_lifecycle(issue_id):
     transitions = dict(zip(LIFECYCLE_STATUSES, LIFECYCLE_STATUSES[1:]))
     uid, role = session["user_id"], session["role"]
     assigned_politician_id = issue["concerned_politician_id"]
+    requested_politician = None
 
     if target == "Verified":
         if current != "Resolved" or issue["reporter_id"] != uid:
@@ -976,23 +984,29 @@ def api_update_lifecycle(issue_id):
                 return api_error("An administrator must assign the politician before review continues.", 403)
             if assigned_politician_id is None:
                 assigned_politician_id = uid
+            requested_politician = assigned_politician_id
         elif role == "worker":
             if target != "In Progress" or issue["claimed_by"] != uid:
                 return api_error("Workers may only start a job they currently hold.", 403)
         elif role == "admin":
-            requested_politician = data.get("concerned_politician_id")
-            if requested_politician not in (None, ""):
+            requested_value = data.get("concerned_politician_id")
+            if requested_value not in (None, ""):
+                if issue["claimed_by"] is not None:
+                    return api_error("A worker already holds this issue; it cannot also be assigned to a politician.", 409)
                 try:
-                    assigned_politician_id = int(requested_politician)
+                    requested_politician = int(requested_value)
                 except (TypeError, ValueError):
                     return api_error("Choose a valid politician.")
+                if assigned_politician_id not in (None, requested_politician):
+                    return api_error("This issue is already assigned to another politician.", 409)
                 active = db.execute(
                     """SELECT 1 FROM users WHERE id=? AND portal_role='politician'
                        AND politician_status='approved'""",
-                    (assigned_politician_id,),
+                    (requested_politician,),
                 ).fetchone()
                 if not active:
                     return api_error("Choose an active approved politician.")
+                assigned_politician_id = requested_politician
             if target == "Assigned" and assigned_politician_id is None:
                 return api_error("Assign this issue to an approved politician before advancing.")
         else:
@@ -1001,30 +1015,45 @@ def api_update_lifecycle(issue_id):
     now = now_iso()
     cur = db.execute(
         """UPDATE issues SET lifecycle_status=?,concerned_politician_id=?,updated_at=?
-           WHERE id=? AND lifecycle_status=?""",
-        (target, assigned_politician_id, now, issue_id, current),
+           WHERE id=? AND lifecycle_status=?
+             AND (claimed_by IS NULL OR ? IS NULL)
+             AND (concerned_politician_id IS NULL OR concerned_politician_id=?)""",
+        (target, assigned_politician_id, now, issue_id, current,
+         assigned_politician_id, assigned_politician_id),
     )
     if not cur.rowcount:
         db.rollback()
         return api_error("Issue status changed while you were updating it. Reload and try again.", 409)
+    pending_politician_xp = False
+    note = str(data.get("note", "")).strip()[:500]
+    default_note = "Worker started the assigned repair." if target == "In Progress" and role == "worker" \
+        else f"Issue moved to {target}."
+    status_note = note or default_note
+
     if target == "Resolved":
         db.execute(
             "UPDATE issues SET status='Resolved',resolved_by=?,updated_at=? WHERE id=?",
             (uid, now, issue_id),
         )
         if role == "politician":
-            award_xp(db, uid, issue_id, "politician_resolved", 10)
+            submit_politician_xp_for_review(db, uid, issue_id, "politician_resolved", 10, status_note)
+            pending_politician_xp = True
     elif target == "Verified":
         award_xp(db, issue["reporter_id"], issue_id, "verified_report", 20)
         if issue["concerned_politician_id"]:
-            award_xp(db, issue["concerned_politician_id"], issue_id, "issue_verified", 25)
+            submit_politician_xp_for_review(
+                db, issue["concerned_politician_id"], issue_id, "issue_verified", 25,
+                "The reporting citizen verified this issue.",
+            )
+            pending_politician_xp = True
     elif target == "Acknowledged" and role == "politician":
-        award_xp(db, uid, issue_id, "politician_acknowledged", 5)
-    default_note = "Worker started the assigned repair." if target == "In Progress" and role == "worker" \
-        else f"Issue moved to {target}."
-    log_status(db, issue_id, target, str(data.get("note", "")).strip()[:500] or default_note, now)
+        submit_politician_xp_for_review(db, uid, issue_id, "politician_acknowledged", 5, status_note)
+        pending_politician_xp = True
+    log_status(db, issue_id, target, status_note, now)
     db.commit()
-    return jsonify(reload_and_broadcast(db, issue_id))
+    result = reload_and_broadcast(db, issue_id)
+    result["politician_xp_pending_approval"] = pending_politician_xp
+    return jsonify(result)
 
 
 @app.route("/profile/<int:user_id>")
@@ -1180,6 +1209,8 @@ def api_claim_issue(issue_id):
         return api_error("Set your work location first so we can check the job is near you.")
     if issue["lifecycle_status"] != "Reported":
         return api_error("This issue is already being reviewed or assigned.", 409)
+    if issue["concerned_politician_id"] is not None:
+        return api_error("This issue is assigned to a politician and cannot be claimed by a worker.", 409)
     distance = haversine_km(worker["lat"], worker["lng"], issue["lat"], issue["lng"])
     if distance > worker["radius_km"]:
         return api_error(f"This job is {distance:.1f} km away — outside your {worker['radius_km']:g} km service area.", 403)
@@ -1201,7 +1232,8 @@ def api_claim_issue(issue_id):
             raise LookupError("The sponsor's budget was just used up — please try another job.")
         if not db.execute("UPDATE issues SET status='Claimed', lifecycle_status='Assigned', claimed_by=?, "
                           "claimed_at=?, reward_amount=?, reward_sponsor_id=?, updated_at=? "
-                          "WHERE id=? AND status='Reported' AND claimed_by IS NULL AND lifecycle_status='Reported'",
+                          "WHERE id=? AND status='Reported' AND claimed_by IS NULL "
+                          "AND concerned_politician_id IS NULL AND lifecycle_status='Reported'",
                           (uid, now, sponsor["reward_per_issue"], sponsor["id"], now, issue_id)).rowcount:
             raise LookupError("This job was just taken by someone else.")
         log_status(db, issue_id, "Claimed",
@@ -1287,6 +1319,62 @@ def api_list_reviews():
     return jsonify([serialize_issue(r) for r in rows])
 
 
+@app.route("/api/politician-xp-reviews")
+@login_required
+@admin_required
+def api_list_politician_xp_reviews():
+    rows = get_db().execute(
+        """SELECT r.id,r.issue_id,r.politician_id,r.event_type,r.points,
+                  r.submission_note,r.submitted_at,i.title AS issue_title,i.category,
+                  u.name AS politician_name
+           FROM politician_xp_reviews r
+           JOIN issues i ON i.id=r.issue_id
+           JOIN users u ON u.id=r.politician_id
+           WHERE r.status='pending'
+           ORDER BY r.submitted_at,r.id"""
+    ).fetchall()
+    return jsonify([dict(row) for row in rows])
+
+
+@app.route("/api/politician-xp-reviews/<int:review_id>", methods=["POST"])
+@login_required
+@admin_required
+def api_review_politician_xp(review_id):
+    db, data = get_db(), request.get_json(silent=True) or {}
+    decision = data.get("decision")
+    if decision not in ("approve", "reject"):
+        return api_error("Choose approve or reject.")
+    review = db.execute(
+        "SELECT * FROM politician_xp_reviews WHERE id=? AND status='pending'",
+        (review_id,),
+    ).fetchone()
+    if not review:
+        return api_error("Pending politician work review not found.", 404)
+
+    now = now_iso()
+    note = str(data.get("note", "")).strip()[:500]
+    new_status = "approved" if decision == "approve" else "rejected"
+    updated = db.execute(
+        """UPDATE politician_xp_reviews
+           SET status=?,reviewed_by=?,reviewed_at=?,review_note=?
+           WHERE id=? AND status='pending'""",
+        (new_status, session["user_id"], now, note, review_id),
+    )
+    if not updated.rowcount:
+        db.rollback()
+        return api_error("This politician work review was already decided.", 409)
+    if decision == "approve":
+        award_xp(db, review["politician_id"], review["issue_id"],
+                 review["event_type"], review["points"])
+    db.commit()
+    return jsonify({
+        "id": review_id,
+        "status": new_status,
+        "politician_id": review["politician_id"],
+        "points_awarded": review["points"] if decision == "approve" else 0,
+    })
+
+
 def pending_issue_or_error(db, issue_id):
     issue = get_issue_or_404(db, issue_id)
     if not issue:
@@ -1350,7 +1438,8 @@ def worker_board(db, uid, category=None):
     dlng = me["radius_km"] / (111.0 * max(math.cos(math.radians(me["lat"])), 0.01))
     marks = ",".join("?" * len(allowed))
     rows = fetch_issues(db, f" WHERE i.status='Reported' AND i.lifecycle_status='Reported' "
-                            f"AND i.claimed_by IS NULL AND i.category IN ({marks}) "
+                            f"AND i.claimed_by IS NULL AND i.concerned_politician_id IS NULL "
+                            f"AND i.category IN ({marks}) "
                             "AND i.lat BETWEEN ? AND ? AND i.lng BETWEEN ? AND ?",
                         (*allowed, me["lat"] - dlat, me["lat"] + dlat, me["lng"] - dlng, me["lng"] + dlng))
     quotes = reward_quotes(db)
